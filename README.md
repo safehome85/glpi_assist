@@ -28,13 +28,13 @@
 
 ```mermaid
 flowchart LR
-    Agent["Support Specialist<br/>(GLPI 11 UI)"] --> Plugin["skillassist Plugin<br/>(PHP proxy + boot loader)"]
-    Plugin -->|GET/POST + Token| API["glpi-assist Backend<br/>(FastAPI :8777 / :8778)"]
-    API -->|GET only (read-only)| GLPI["GLPI 11 REST API"]
-    API --> Store["SQLite State<br/>(cache, corrections, events)"]
+    Agent["Support Specialist<br/>GLPI 11 UI"] --> Plugin["skillassist Plugin<br/>PHP proxy and boot loader"]
+    Plugin -->|"GET / POST + Token"| API["glpi-assist Backend<br/>FastAPI :8777 / :8778"]
+    API -->|"GET only, read-only"| GLPI["GLPI 11 REST API"]
+    API --> Store["SQLite State<br/>cache, corrections, events"]
     API --> LLM["OpenAI-compatible<br/>LLM Gateway"]
-    API -.->|Optional| Embed["Embedding Server<br/>(e.g., Ollama bge-m3)"]
-    API -.->|Optional| RAG["External RAG /<br/>Local KB Index"]
+    API -.->|"Optional"| Embed["Embedding Server<br/>e.g. Ollama bge-m3"]
+    API -.->|"Optional"| RAG["External RAG /<br/>Local KB Index"]
 ```
 
 ### Core Design Principles
