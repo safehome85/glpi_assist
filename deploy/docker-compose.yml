@@ -1,0 +1,69 @@
+services:
+  assist:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: glpi-assist
+    restart: unless-stopped
+    ports:
+      - "8777:8777"
+    env_file:
+      - ../.env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # канонические данные: коррекции, правила, таксономия, кэш сессии, eval-тренды, sqlite
+      # (пути внутри контейнера задаёт .env: ASSIST_DB_PATH=/app/data/... и т.п.)
+      - ../data:/app/data
+      - ../logs:/app/logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8777/health', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+    # Без лимита зависший LLM-запрос/утечка потоков может выбрать всю память
+    # хоста и уронить соседние сервисы на той же машине. Потолок щедрый
+    # (ядро — Python-процесс с pandas/pyarrow в памяти few-shot пула, не легковес).
+    # mem_limit/cpus — классические поля, работают в `docker compose up` без Swarm;
+    # deploy.resources продублирован для `docker stack deploy`.
+    mem_limit: 1g
+    cpus: 2.0
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: "2.0"
+
+  # ПРОД-контур (glpi.example.com, живые заявки и коррекции специалистов).
+  # Отдельный контейнер/порт/том — дев-данные контура 8777 не пересекаются.
+  assist-prod:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: glpi-assist-prod
+    restart: unless-stopped
+    ports:
+      # в образе uvicorn всегда слушает 8777 (CMD); наружу — 8778
+      - "8778:8777"
+    env_file:
+      - ../.env-prod
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ../data-prod:/app/data
+      - ../logs-prod:/app/logs
+      # правила — канонические, только чтение (одни и те же для обоих контуров)
+      - ../data/rules:/app/data/rules:ro
+      - ../data/kb_index.json:/app/data/kb_index.json:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8777/health', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+    mem_limit: 1g
+    cpus: 2.0
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: "2.0"

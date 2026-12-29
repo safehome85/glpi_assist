@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<root>
+   <name>Skillassist</name>
+   <key>skillassist</key>
+   <state>stable</state>
+   <description>
+      <short>
+         <en>AI assistant bridge: category hints inside GLPI pages via same-origin proxy to the assist core.</en>
+         <ru>Мост ИИ-ассистента: подсказки категорий прямо в страницах GLPI через same-origin прокси к ядру ассистента.</ru>
+      </short>
+      <long>
+         <en>Loads the assistant panel (bridge.js) on ticket pages. The plugin contains no business logic: it only proxies bridge.js, the manifest and API calls from the assist core, so all logic updates are deployed on the assist server without touching GLPI.</en>
+         <ru>Загружает панель подсказок (bridge.js) на страницах заявок. Плагин не содержит бизнес-логики: он только проксирует bridge.js, манифест и API-вызовы к ядру ассистента, поэтому все обновления логики выкатываются на сервере ассистента без изменения GLPI.</ru>
+      </long>
+   </description>
+   <homepage></homepage>
+   <download></download>
+   <issues></issues>
+   <readme></readme>
+   <authors>
+      <author>Mikhail Yuriev</author>
+   </authors>
+   <versions>
+      <version>
+         <num>1.5.0</num>
+         <compatibility>~11.0.0</compatibility>
+         <download_url></download_url>
+      </version>
+   </versions>
+   <license>GPL v2+</license>
+   <tags>
+      <en>
+         <tag>AI</tag>
+         <tag>Ticket</tag>
+         <tag>Category</tag>
+         <tag>Helpdesk</tag>
+      </en>
+      <ru>
+         <tag>ИИ</tag>
+         <tag>Заявки</tag>
+         <tag>Категории</tag>
+      </ru>
+   </tags>
+</root>

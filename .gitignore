@@ -1,0 +1,53 @@
+# secrets — не коммитить
+.env
+.env.*
+.env-*
+!.env.example
+auth.ini
+*.pem
+*.key
+*.p12
+*.ovpn
+.vpn_auth
+id_ed25519*
+id_rsa*
+
+# python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+
+# frontend / build
+node_modules/
+.build/
+dist/
+
+# runtime
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.log
+.glpi_session_token
+users_cache.json
+
+# os
+.DS_Store
+deploy/skillassist/
+deploy/plugin-skillassist/
+
+# runtime (server-контур): сессионные токены и изолированные данные
+.glpi_session_*.token
+data/server/
+data/dev/
+
+# данные и логи контуров
+data/
+data-prod/
+logs/
+logs-prod/
+
+# eval: серебряный набор (тексты заявок прода) — не коммитить
+eval/silver/

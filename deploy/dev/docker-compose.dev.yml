@@ -1,0 +1,32 @@
+# Локальный GLPI 11 для разработки плагина-моста (боевой GLPI не трогается!)
+# Запуск:  docker compose -f deploy/dev/docker-compose.dev.yml up -d
+# Плагин монтируется в контейнер из репо — правки видны сразу.
+services:
+  db:
+    image: mariadb:10.11
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-changeme}
+      MYSQL_DATABASE: glpi
+      MYSQL_USER: glpi
+      MYSQL_PASSWORD: glpi
+    volumes:
+      - glpidb:/var/lib/mysql
+
+  glpi:
+    image: glpi/glpi:11.0.12
+    ports:
+      - "8081:80"
+    environment:
+      TIMEZONE: Asia/Almaty
+      GLPI_DB_HOST: db
+      GLPI_DB_PORT: "3306"
+      GLPI_DB_NAME: glpi
+      GLPI_DB_USER: glpi
+      GLPI_DB_PASSWORD: glpi
+    volumes:
+      - ../../glpi-plugin/skillassist:/var/www/glpi/plugins/skillassist
+    depends_on:
+      - db
+
+volumes:
+  glpidb: {}

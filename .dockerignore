@@ -1,0 +1,17 @@
+# лёгкий build-контекст: в образ не должно попадать локальное состояние
+.git
+.venv
+venv
+__pycache__
+**/__pycache__
+logs
+*.sqlite3
+*.sqlite3-*
+.env
+.env.*
+!.env.example
+deploy/*.zip
+eval/ppc/out
+eval/ppc/rounds
+.DS_Store
+.pytest_cache
