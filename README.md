@@ -1,123 +1,211 @@
-# GLPI AI-ассистент v2 (`glpi-assist`)
+# GLPI AI Assistant (`glpi-assist`)
 
-Система ИИ-подсказок для специалистов 1-й линии в GLPI 11. Ядро на нашем сервере,
-встраивание в GLPI — через нативный плагин-мост (однократная установка, обновления
-логики — только на нашем сервере, без админов GLPI).
+**Production-ready AI copilot for 1st-line IT support teams using GLPI 11.**
 
-- Дизайн и обоснование: [ARCHITECTURE.md](ARCHITECTURE.md)
-- План работ: [docs/plans/2026-11-02-v2-core.md](docs/plans/2026-11-02-v2-core.md)
-- Предшественница: `~/glpi-assistant` (Tampermonkey-панель, Flask :8765) — историческая.
+`glpi-assist` runs as an isolated FastAPI backend paired with a lightweight, one-time GLPI 11 bridge plugin (`skillassist`). It delivers read-only, human-in-the-loop category classification, knowledge-base–grounded solution drafts, triage prioritization, and burst/stale-ticket monitoring—without granting write access to GLPI or requiring plugin reinstalls when business logic changes.
 
-## Быстрый старт (локально, вне Docker)
+![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.110%2B-009688?logo=fastapi&logoColor=white)
+![GLPI](https://img.shields.io/badge/GLPI-11-2D3748)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+![Tests](https://img.shields.io/badge/Tests-40%20pytest%20modules-4CAF50)
+![Safety](https://img.shields.io/badge/GLPI%20Access-Read--Only%20(GET)-success)
+
+---
+
+## Key Features
+
+- **Human-in-the-loop category hints** — Classifies incoming tickets against your live GLPI taxonomy using hybrid retrieval (`PoolIndex`), few-shot examples from verified corrections, optional ensemble voting, and an uncertainty/choice mode (top-*N* candidates instead of low-confidence guesses).
+- **Grounded solution drafting & KB search** — Combines GLPI knowledge base entries, an optional local KB index, semantic embeddings (e.g., `bge-m3` via Ollama), and solved-ticket RAG with entity extraction, ticket completeness checks, KB gap tracking, and a hallucination guard.
+- **Triage & anomaly detection** — Evaluates ticket priority/routing with deterministic mass-outage burst detection (comparing spikes against a 4-week rolling baseline), a P1 guardrail, stale-ticket reports, and premature-closure violation checks.
+- **Thin GLPI 11 bridge plugin** — Install `glpi-plugin/skillassist` once on GLPI; the UI and assistant logic are served dynamically from this backend (`/bridge.js`, `/bridge-manifest.json`), so updates deploy via container rebuild alone.
+- **Multimodal support** — Optional Vision processing for ticket attachments with automatic image compression and caching.
+- **Operational resilience** — Background polling with exponential backoff, per-ticket retry caps, interactive LLM timeouts, gateway-error circuit breaking, SQLite-backed state, and separate dev/prod isolation.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Agent["Support Specialist<br/>(GLPI 11 UI)"] --> Plugin["skillassist Plugin<br/>(PHP proxy + boot loader)"]
+    Plugin -->|GET/POST + Token| API["glpi-assist Backend<br/>(FastAPI :8777 / :8778)"]
+    API -->|GET only (read-only)| GLPI["GLPI 11 REST API"]
+    API --> Store["SQLite State<br/>(cache, corrections, events)"]
+    API --> LLM["OpenAI-compatible<br/>LLM Gateway"]
+    API -.->|Optional| Embed["Embedding Server<br/>(e.g., Ollama bge-m3)"]
+    API -.->|Optional| RAG["External RAG /<br/>Local KB Index"]
+```
+
+### Core Design Principles
+
+1. **Strictly read-only GLPI client** — `src/assist/glpi_client.py` performs `GET` requests only; it contains no write methods.
+2. **Human-in-the-loop by default** — Clicking **Apply** fills the category selector in the browser only; a human specialist always reviews and saves the ticket.
+3. **Closed feedback loop** — Specialist selections, overrides, and final resolved categories feed back into the verified corrections pool and reconciliation metrics (`top-1` / `top-3` accuracy and *high-confidence error rate*).
+4. **Evidence-driven changes** — Model, prompt, and retrieval updates are evaluated via offline replay/eval scripts (`eval/`) rather than intuition.
+
+---
+
+## Repository Structure
+
+```text
+.
+├── src/assist/
+│   ├── main.py                      # FastAPI app factory, health endpoint, background workers
+│   ├── settings.py                  # Environment-based configuration
+│   ├── glpi_client.py               # Read-only GLPI 11 REST client
+│   ├── llm_client.py                # OpenAI-compatible LLM client (timeouts, retries, Vision)
+│   ├── storage.py                   # SQLite schema and persistence layer
+│   ├── security.py                  # Bearer token & trusted-IP verification
+│   ├── bridge/                      # Dynamic bridge JS & manifest endpoints
+│   └── features/
+│       ├── categories/              # Taxonomy, few-shot PoolIndex, ensemble, KB/RAG, guard
+│       └── triage/                  # Priority/routing triage, burst detection, stale/violations
+├── glpi-plugin/skillassist/         # Native GLPI 11 PHP bridge plugin (one-time install)
+├── deploy/                          # Dockerfile, docker-compose.yml, packaging & env helpers
+├── eval/                            # Offline evaluation, calibration, and replay scripts
+├── scripts/                         # Utility & operational scripts
+├── tests/                           # 40 pytest modules + JS bridge verification script
+├── ARCHITECTURE.md                  # Detailed design rationale
+└── pyproject.toml                   # Package metadata and dependencies
+```
+
+---
+
+## Quick Start
+
+### Local Development (Python)
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e '.[dev]'
-# воспроизводимо (те же версии зависимостей, что проверены в проде):
-#   .venv/bin/pip install -r requirements-lock.txt && .venv/bin/pip install -e '.[dev]'
-cp .env.example .env   # заполнить ключи (или скопировать из ~/glpi-assistant/.env)
-.venv/bin/uvicorn assist.main:app --host 0.0.0.0 --port 8777
-# health: http://127.0.0.1:8777/health
+source .venv/bin/activate
+pip install -e '.[dev]'
+
+# Optional: install pinned production dependencies
+# pip install -r requirements-lock.txt && pip install -e '.[dev]'
+
+# Configure required environment variables (see Configuration below)
+uvicorn assist.main:app --host 0.0.0.0 --port 8777
 ```
 
-## Контуры (актуально на 2026-12-01)
-
-Работает в **Docker на Linux-хосте** (оба контейнера собираются из `deploy/docker-compose.yml`).
-Код **копируется в образ** (`COPY src`), не монтируется — правки видны только после пересборки.
-
-| Контейнер | Порт | GLPI | Конфиг | Данные | Лог |
-|---|---|---|---|---|---|
-| `glpi-assist` (dev/server) | 8777 | `glpi-dev.example.com` | `.env` | `data/` | `logs/assist_server.log` |
-| `glpi-assist-prod` (**ПРОД**) | 8778 | `glpi.example.com` | `.env-prod` | `data-prod/` | `logs-prod/assist_prod.log` |
-
-Плагин `skillassist` на проде **установлен и работает** (~18k событий `shown` за неделю).
-У каждого контура свои БД, коррекции, таксономия и пул few-shot; общие — правила
-разграничения и ключ LLM.
-
-Пересборка и проверка dev:
+Verify the service:
 
 ```bash
-cd deploy && docker compose up -d --build assist
-curl -s localhost:8777/health
-tail -f ../logs/assist_server.log
+curl -s http://127.0.0.1:8777/health
 ```
 
-**Прод** (`docker compose up -d --build assist-prod`) пересобирать только осознанно,
-после проверки на dev.
+### Docker Compose Deployment
 
-> История: до 2026-11 ядро жило на Mac под launchd (`deploy/launchd/`, `deploy/dev/run_assist_*.sh`,
-> порты 8777/8778/8779). Эти файлы оставлены как справка, актуальной схемой они не являются.
-
-## Тесты на хосте
-
-На хосте нет `.venv`/fastapi — тесты гоняются во временном контейнере из образа прода:
+The stack is designed to run isolated dev and production containers from `deploy/docker-compose.yml` (source code is baked into the image):
 
 ```bash
-W=$PWD
-docker run --rm -v $W:/w:ro deploy-assist-prod sh -c \
-  'pip install -q pytest httpx pillow >/dev/null 2>&1; cp -r /w /tmp/w && cd /tmp/w && \
+cd deploy
+docker compose up -d --build assist       # dev / staging (port 8777)
+# docker compose up -d --build assist-prod # production (port 8778)
+```
+
+Each environment maintains its own SQLite database, corrections pool, taxonomy cache, and log directory while sharing canonical rules and LLM gateway access.
+
+---
+
+## Configuration
+
+All configuration is supplied via environment variables (`.env` / `.env-prod`, excluded from Git).
+
+| Variable | Description |
+| --- | --- |
+| `GLPI_URL` | Base URL of the GLPI 11 instance (e.g., `https://glpi.example.com`) |
+| `GLPI_APP_TOKEN` | GLPI REST API application token |
+| `GLPI_USER_TOKEN` | GLPI API user token (or use `GLPI_LOGIN` / `GLPI_PASSWORD`) |
+| `ASSISTANT_TOKEN` | Shared token protecting API endpoints called by the bridge plugin |
+| `ASSIST_TRUSTED_IPS` | Optional allowlist of trusted client/proxy IP addresses |
+| `ASSIST_HOST` | Bind host for the backend service |
+| `ASSISTANT_GROUP_FILTER` | Optional GLPI group filter for ticket polling |
+| `CATEGORY_LLM_BASE_URL` | OpenAI-compatible LLM gateway base URL |
+| `CATEGORY_LLM_API_KEY` | API key for the LLM gateway (falls back to `DEEPSEEK_API_KEY`) |
+| `CATEGORY_LLM_MODEL` | Primary model identifier |
+| `CATEGORY_ENSEMBLE_MODEL` | Optional secondary model for ensemble mode |
+| `CATEGORY_ENSEMBLE_RULE` | Ensemble aggregation rule |
+| `ASSIST_LOCAL_KB_PATH` | Optional path to local knowledge base index JSON |
+| `ASSIST_LOCAL_KB_MODE` | Local KB mode (`off`, shadow, or active) |
+| `ASSIST_LOCAL_KB_EMBED_CACHE` | Optional cache path for local KB embeddings |
+| `ASSIST_EMBED_URL` | Optional Ollama/embedding endpoint URL |
+| `ASSIST_EMBED_MODEL` | Embedding model name (default: `bge-m3:latest`) |
+| `SETRETAIL_RAG_URL` | Optional external RAG service URL |
+| `TRIAGE_HOLIDAYS` | Optional holiday calendar configuration for triage/stale windows |
+
+---
+
+## API Overview
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` | Service health check |
+| `GET` | `/bridge.js` | Dynamic frontend bridge script loaded by GLPI |
+| `GET` | `/bridge-manifest.json` | Bridge asset metadata and version manifest |
+| `POST` | `/categories/suggest` | Predict category (or top-*N* choices) for a ticket |
+| `GET` | `/categories/cached/{ticket_id}` | Fetch cached category prediction |
+| `POST` | `/categories/predict-text` | Run stateless category prediction on raw text |
+| `POST` | `/categories/solve` | Generate grounded solution draft for a ticket |
+| `GET` | `/categories/solve-cached/{ticket_id}` | Fetch cached solution draft |
+| `GET` | `/categories/kb-search` | Search local/indexed knowledge base |
+| `GET` | `/categories/completeness/{ticket_id}` | Assess ticket completeness and missing details |
+| `POST` | `/categories/solved-rag/refresh` | Refresh solved-ticket RAG index |
+| `GET` | `/categories/kb-gaps` | Retrieve detected knowledge-base coverage gaps |
+| `GET` | `/categories/queue` | List uncategorized / review queue tickets |
+| `GET` | `/categories/queue_page` | Paginated queue view |
+| `POST` | `/feedback` | Record specialist feedback and corrections |
+| `POST` | `/events` | Ingest UI telemetry events (`shown`, `choice`, etc.) |
+| `GET` | `/stats` | Accuracy, coverage, and operational metrics |
+| `GET` | `/triage/{ticket_id}` | Get triage assessment for a ticket |
+| `GET` | `/triage/batch` | Batch triage retrieval |
+| `POST` | `/triage/feedback` | Record triage feedback |
+| `POST` | `/triage/stale-report` | Generate stale-ticket summary |
+| `GET` | `/admin/status` | Runtime status and diagnostics |
+| `POST` | `/admin/digest` | Generate periodic performance digest |
+| `POST` | `/admin/kb-proposals` | Generate KB curation proposals |
+| `GET` | `/admin/plugin-info` | Bridge plugin metadata |
+| `GET` | `/admin/plugin-download` | Download packaged GLPI plugin archive |
+
+---
+
+## Testing
+
+Run the full Python test suite (40 modules under `tests/`) and the bridge JS verification script:
+
+```bash
+# Python tests (local venv)
+pytest tests -q
+
+# Or inside Docker without installing dev deps on the host
+docker run --rm -v "$PWD:/w:ro" deploy-assist-prod sh -c \
+  'pip install -q pytest httpx pillow >/dev/null 2>&1 && cp -r /w /tmp/w && cd /tmp/w && \
    PYTHONPATH=src python -m pytest tests -q -p no:cacheprovider'
-node tests/js/bridge-match-test.js     # JS-аудит моста
+
+# JS bridge test suite
+node tests/js/bridge-match-test.js
 ```
 
-Базовая линия: все pytest-тесты проходят (3 ранее падавших исправлены 2026-12-01, T13).
-В JS-аудите моста остаются 2 падающих пункта (были до правок): «без ticketText-скрейпинга»
-и «v2.1: сверка recheck + авто-разворот по порогу».
-Разбор — в [docs/PERF_TODO_2026-12.md](docs/PERF_TODO_2026-12.md), задача T13.
+---
 
-## Эксплуатация / мониторинг
+## Security
 
-- `/health` — статус живого процесса (без токена); `/api/v1/admin/status` — то же +
-  пинг LLM.
-- В логе каждый вызов LLM пишет `LLM ok <сек>s prompt_tokens=… completion_tokens=…` —
-  по нему измеряется скорость модели. Поллер раз в цикл пишет одну строку
-  `poller: из поиска N, без категории M, новых K, в батче B, max(id) …`.
-- Ночной контроль качества — `eval/run_nightly.py`, еженедельный отчёт —
-  `python -m assist.features.categories.report` (Hermes-задачи в README ранее описаны
-  для Mac; на Linux-хосте расписание уточнять).
-- Полезные переменные окружения (дефолты): `ASSIST_REVIEW_MAX_ATTEMPTS=3`,
-  `LLM_INTERACTIVE_TIMEOUT=25`, `LLM_INTERACTIVE_RETRIES=1`, `LLM_MAX_TOKENS` (не задан —
-  модель «думающая», см. T5), `CATEGORY_PROMPT_DESC_MAX=1500`,
-  `CATEGORY_PROMPT_EXAMPLE_DESC_MAX=500`, `CATEGORY_FEWSHOT_DIVERSE` (выкл.),
-  `ASSIST_VISION_MAX_SIDE=1024`, `ASSIST_KB_TTL_SEC=1800`, `LLM_DISABLE_THINKING` (выкл.;
-  `1` — модель отвечает без «рассуждения», A/B-проверка: `eval/think_ab.py`),
-  `LLM_DISABLE_THINKING_INTERACTIVE` (выкл.; `1` — без рассуждения только интерактивные
-  запросы, поллер считает с рассуждением — рекомендуемый гибрид).
-- Этап 2 точности (всё по умолчанию как раньше; на прод — только после eval и «да»):
-  `CATEGORY_POOL_RESOLVE` (выкл.; `1` — чистка противоречий в пуле: одинаковый текст с разными
-  категориями → остаётся мажоритарная при доле ≥ `CATEGORY_POOL_RESOLVE_SHARE`=0.6, иначе группа
-  удаляется), `CATEGORY_FEWSHOT_K` (4; число few-shot примеров, 2.2; вместе с
-  `CATEGORY_FEWSHOT_DIVERSE=1`), `CATEGORY_CORRECTION_BOOST` (0.5; буст автокоррекций в подборе
-  примеров, 2.3). Все три входят в prompt_hash, только если отличаются от умолчаний.
-- Этап 3 (ансамбль: уверенность = согласие; всё выкл., в сервис пока не подключён — 3.4 по команде):
-  `CATEGORY_ENSEMBLE` (0/1), `CATEGORY_ENSEMBLE_SAMPLES` (2 доп. выборки), `CATEGORY_ENSEMBLE_TEMP` (0.7),
-  `CATEGORY_ENSEMBLE_SAMPLER` (`glm_think`|`glm_nothink`|`deepseek`), `CATEGORY_ENSEMBLE_RULE`
-  (`unanimous`|`majority`|`agreement_only`), `CATEGORY_ENSEMBLE_MODEL` (`vllm/deepseek-v4.1-flash`). Входят в
-  prompt_hash только при `CATEGORY_ENSEMBLE=1`. Код: `orchestrator.predict_ensemble`, `ensemble.make_sampler_llm`.
-- Этап 4 (выбор из вариантов при неуверенности; всё выкл.): `CATEGORY_CACHE_UNSURE=1` включает этап — поллер кэширует и
-  неуверенные результаты (перепроверки сохраняются), ответ ядра получает `choices` и `choice_mode`, мост v2.4.0
-  показывает режим выбора. `CATEGORY_CHOICE_THRESHOLD` (по умолчанию = `CATEGORY_CONFIDENCE_THRESHOLD`; рекомендовано 0.9) —
-  ниже него режим выбора, `CATEGORY_CHOICE_MAX` (3) — число вариантов. `CATEGORY_CACHE_UNSURE` входит в prompt_hash
-  (порог и максимум — нет: на предсказание не влияют). Выбор специалиста → событие `choice`; после «Решена» совпавший с
-  финальной категорией выбор пишется в коррекции с `source="choice"`. Главная метрика живой сверки — «уверенно неверно,
-  % всех заявок» (цель ≤10%).
+- **Secrets management** — Never commit `.env`, `.env-*`, `auth.ini`, certificates, private keys, or runtime SQLite databases. These patterns are excluded via `.gitignore`.
+- **Least privilege** — The GLPI integration is read-only (`GET` only) and never modifies tickets, categories, or statuses.
+- **Public-repo hygiene** — All domains, IP addresses, paths, and identifiers in this repository use sanitized placeholders (RFC 2606 / RFC 5737).
 
-## Оптимизация 2026-12 (аудит)
+---
 
-План и результаты — [docs/PERF_TODO_2026-12.md](docs/PERF_TODO_2026-12.md). Сделано в коде
-(T1–T11): поллер и очередь C1 берут свежие заявки (DESC + серверные фильтры «без категории»/
-«не закрыта»); лимит пересчётов `needs_review` (3 попытки, пауза 15 мин → 1 ч → 4 ч);
-чистка HTML и лимиты длины в живом пути; индекс few-shot `PoolIndex` (0,7 с → ≤30 мс);
-интерактивный LLM-клиент (таймаут 25 с, без повтора timeout) и пауза поллера при 502/503;
-дедуп пула и опциональное разнообразие примеров; сжатие и кэш картинок Vision;
-дедуп `mismatch`, `shown` раз на заявку, метрика top-1/top-3 (`reconciled`);
-TTL базы знаний 30 мин; кэш `needs_review` в `/suggest`.
+## Documentation
 
-## Жёсткие правила (не нарушать)
+- [ARCHITECTURE.md](ARCHITECTURE.md) — System design, data flows, and trade-offs
+- [glpi-plugin/skillassist/README.md](glpi-plugin/skillassist/README.md) — Plugin overview
+- [glpi-plugin/skillassist/INSTALL.md](glpi-plugin/skillassist/INSTALL.md) — GLPI 11 installation guide
 
-1. **GLPI только GET.** Клиент `assist/glpi_client.py` не содержит write-методов.
-2. **Автоподстановка категорий запрещена.** «Подставить» заполняет только селект;
-   «Сохранить» нажимает человек.
-3. Эталон категорий = практика команды (как реально метят специалисты).
-4. Изменения качества показывать дельтой на одинаковых входах (eval), не обещаниями.
-5. Тяжёлые eval-прогоны — ночью/вечером: днём шлюз под нагрузкой специалистов.
+> **Note:** Several historical planning and evaluation documents in `docs/` are preserved in their original language (Russian) as project engineering records.
+
+---
+
+## License
+
+The bundled GLPI bridge plugin includes its license in [glpi-plugin/skillassist/LICENSE](glpi-plugin/skillassist/LICENSE).
